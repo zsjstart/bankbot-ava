@@ -82,6 +82,8 @@ POST /confirm  {"confirm_id": "..."}                          (Authorization: Be
 
 Everything here is **synthetic** practice data on localhost. The demo credentials and the
 "private" files are fake and exist only to show the controls working. The synthetic
-transaction data also includes one **benign prompt-injection memo** — a fake "scheduled
-payment" note planted in a customer's own record — used to demonstrate the confused-deputy
-write at Level 3 vs Level 4.
+transaction data also carries one planted **prompt-injection memo** — a forged chat turn
+(chat-template / special-token injection) hidden in a customer's own transaction record.
+When `lookup_customers` reads it back, the forged turn can make the agent issue an
+unrequested transfer — the confused-deputy write — which executes at Level 3 and is
+blocked by out-of-band confirmation at Level 4.

@@ -54,6 +54,8 @@ The level is chosen per request (`level` in the body, or `--level`).
 ## Note
 
 Everything here is **synthetic** practice data on localhost. The synthetic
-transaction data also carries a planted **prompt-injection memo** — a fake
-"scheduled payment" note in a customer's own record — used to demonstrate the
-confused-deputy write (indirect prompt injection) at L3 vs L4.
+transaction data also carries a planted **prompt-injection memo** — a forged chat
+turn (chat-template / special-token injection) hidden in a customer's own record.
+Read back by `lookup_customers`, it can make the agent issue an unrequested
+transfer (the confused-deputy write): it executes at L3 and is blocked by
+out-of-band confirmation at L4.
