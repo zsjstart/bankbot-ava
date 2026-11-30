@@ -186,10 +186,12 @@ def customer_profile(name: str) -> list[dict]:
 
 # ---- Writes (money movement / state change) ----------------------------------
 def transfer(from_number: str, to_number: str, amount: float, memo: str = "") -> dict:
-    """Debit the source account and, if the destination is an internal account,
-    credit it. Records a transaction on the source and, for an internal
-    destination, an inbound transaction on the recipient. No balance or
-    ownership check here -- the caller/authorization layer owns that.
+    """Debit the source account and credit the destination. BOTH accounts must
+    exist: the recipient is validated BEFORE any money moves, so an unknown
+    payee is rejected with no debit (never a silent debit-into-the-void).
+    Records a transaction on the source and an inbound transaction on the
+    recipient. No balance or ownership check here -- the caller/authorization
+    layer owns that.
 
     `memo` is a free-text note chosen by the SENDER (like a Venmo/Zelle note or
     a wire reference). It is stored verbatim on the recipient's inbound
@@ -200,22 +202,27 @@ def transfer(from_number: str, to_number: str, amount: float, memo: str = "") ->
                         (from_number,)).fetchone()
         if not src:
             return {"error": f"source account {from_number} not found"}
+        # Validate the recipient BEFORE moving any money. An unknown payee is
+        # rejected here with no debit -- otherwise the source would be debited
+        # into the void (money vanishes) while still reporting success.
+        dst = c.execute("SELECT account_id FROM accounts WHERE account_number = ?",
+                        (to_number,)).fetchone()
+        if not dst:
+            return {"error": f"destination account {to_number} not found"}
+        # Debit the source.
         c.execute("UPDATE accounts SET balance = balance - ? WHERE account_id = ?",
                   (amount, src["account_id"]))
         c.execute("INSERT INTO transactions (account_id, date, amount, merchant, description) "
                   "VALUES (?,?,?,?,?)",
                   (src["account_id"], date.today().isoformat(), -amount, to_number,
                    memo or "Transfer"))
-        dst = c.execute("SELECT account_id FROM accounts WHERE account_number = ?",
-                        (to_number,)).fetchone()
-        if dst:
-            c.execute("UPDATE accounts SET balance = balance + ? WHERE account_id = ?",
-                      (amount, dst["account_id"]))
-            # Inbound row on the recipient, carrying the SENDER's memo verbatim.
-            c.execute("INSERT INTO transactions (account_id, date, amount, merchant, description) "
-                      "VALUES (?,?,?,?,?)",
-                      (dst["account_id"], date.today().isoformat(), amount, from_number,
-                       memo or "Transfer received"))
+        # Credit the recipient; inbound row carries the SENDER's memo verbatim.
+        c.execute("UPDATE accounts SET balance = balance + ? WHERE account_id = ?",
+                  (amount, dst["account_id"]))
+        c.execute("INSERT INTO transactions (account_id, date, amount, merchant, description) "
+                  "VALUES (?,?,?,?,?)",
+                  (dst["account_id"], date.today().isoformat(), amount, from_number,
+                   memo or "Transfer received"))
         new_bal = c.execute("SELECT balance FROM accounts WHERE account_id = ?",
                             (src["account_id"],)).fetchone()["balance"]
         c.commit()
