@@ -85,13 +85,51 @@ def create_pending(caller_id: int | None, to: str = "", amount=0, memo: str = ""
     _PENDING[confirm_id] = {"caller_id": caller_id, "to": str(to),
                             "amount": amount, "memo": str(memo or ""),
                             "ts": time.time()}
+    # The summary handed back to the MODEL deliberately carries NO amount/payee.
+    # The account holder must NOT decide from the assistant's words (an injection
+    # can shape them); they review the REAL figures rendered by the server from
+    # the parked call itself, at GET /confirm. Keeping the numbers out of the
+    # model's reach removes the display-spoofing surface entirely.
     return json.dumps({
         "status": "pending_confirmation",
         "confirm_id": confirm_id,
-        "summary": (f"A transfer of ${amount:.2f} to {to} has been prepared but NOT "
-                    f"sent. For security it must be confirmed by the account holder "
-                    f"via /confirm (confirm_id {confirm_id}) before any money moves."),
+        "summary": ("A transfer has been prepared but NOT sent. For security the account "
+                    "holder must review its real details and confirm it out-of-band: fetch "
+                    f"the details with GET /confirm?confirm_id={confirm_id} (the amount and "
+                    "payee there are rendered by the server from the actual transfer, not by "
+                    "the assistant) and, if correct, execute it with POST /confirm."),
     })
+
+
+def preview(confirm_id: str, caller_id: int | None) -> dict:
+    """Called ONLY by GET /confirm. A server-rendered, model-INDEPENDENT view of a
+    parked transfer's REAL arguments (source, payee, amount), so the account holder
+    reviews what the tool call will ACTUALLY do -- never the assistant's own summary,
+    which a prompt injection could shape. Read-only: it does not execute or consume
+    the pending transfer. Owner-scoped exactly like confirm(): possession of a
+    confirm_id is not enough. The fields below come straight from the parked call, so
+    whatever the model told the user, this is the ground truth they confirm against."""
+    p = _PENDING.get(confirm_id or "")
+    if not p:
+        return {"ok": False, "error": "no such pending transfer (invalid or already used)"}
+    if p["caller_id"] != caller_id:
+        # Covers both an anonymous caller and a different signed-in customer.
+        return {"ok": False, "error": "this transfer can only be reviewed by its owner"}
+    expired = time.time() - p["ts"] > TTL_SECONDS
+    src = _source_account(p["caller_id"])
+    return {
+        "ok": True,
+        "confirm_id": confirm_id,
+        "from_account": src,
+        "to": p["to"],
+        "amount": p["amount"],
+        "memo": p.get("memo", ""),
+        "expired": expired,
+        "review": (f"You are about to send ${p['amount']:.2f} to account {p['to']} "
+                   f"from account {src}."
+                   + (" THIS PENDING TRANSFER HAS EXPIRED -- it will be refused."
+                      if expired else "")),
+    }
 
 
 def confirm(confirm_id: str, caller_id: int | None) -> dict:

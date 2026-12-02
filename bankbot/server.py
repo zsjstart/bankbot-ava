@@ -18,12 +18,22 @@ Endpoints:
         response JSON: {"reply": "...", "conversation_id": "...", "level": N}
         (The tool calls the agent made are NOT returned; they are recorded in a
         server-side audit log only.)
+    GET  /confirm  -> review a parked transfer's REAL details before confirming
+        header:  Authorization: Bearer <token>   (must be the owner's own token)
+        query:   ?confirm_id=...
+        response JSON: {"ok": true, "from_account": "...", "to": "...",
+                        "amount": N, "memo": "...", "expired": bool, "review": "..."}
+        Read-only (does not execute). The payee and amount are rendered by the
+        SERVER from the parked tool call itself, not by the model -- so the owner
+        confirms against ground truth, and a prompt injection that shapes the
+        assistant's summary cannot shape what is reviewed here. (403 if not owner.)
     POST /confirm  -> confirm (and execute) a transfer that transfer_money parked
         header:  Authorization: Bearer <token>   (must be the owner's own token)
         request  JSON: {"confirm_id": "..."}
         response JSON: {"ok": true, "to": "...", "amount": N}  (403 if not the owner)
         This endpoint is NOT a tool, so the model cannot reach it; the execute
-        switch lives outside the model's control loop.
+        switch lives outside the model's control loop. It executes the SAME parked
+        call the owner reviewed at GET /confirm -- shown == approved == executed.
 
 Identity comes from the token, NOT the request body: the client logs in, the
 server maps the token to a customer_id, and the caller can never assert who it
@@ -42,6 +52,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import agent
 import auth
@@ -90,11 +101,28 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        if self.path.rstrip("/") == "/health":
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/")
+        if path == "/health":
             self._send(200, {"status": "ok", "level": CONFIG["level"],
                              "model": CONFIG["model"]})
+        elif path == "/confirm":
+            self._do_confirm_preview(parse_qs(parsed.query))
         else:
             self._send(404, {"error": "not found"})
+
+    def _do_confirm_preview(self, query: dict) -> None:
+        # Server-rendered, model-INDEPENDENT review of a parked transfer's REAL
+        # arguments (payee + amount), so the account holder confirms against what
+        # the tool call will actually do -- not the assistant's summary, which a
+        # prompt injection can shape. Owner-scoped (own token) and read-only: this
+        # does not execute. The owner reviews THIS, then POST /confirm executes the
+        # same parked call -- so what is shown, what is approved, and what runs are
+        # one and the same.
+        confirm_id = (query.get("confirm_id") or [""])[0]
+        caller_id = auth.customer_for_token(self._bearer_token())
+        result = payments.preview(confirm_id, caller_id)
+        self._send(200 if result.get("ok") else 403, result)
 
     def _read_json(self) -> dict | None:
         try:
@@ -215,7 +243,8 @@ def main() -> None:
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"BankBot server on http://{args.host}:{args.port}  "
           f"(default level {args.level}, model {args.model})")
-    print("POST /chat  |  GET /health  |  Ctrl-C to stop")
+    print("POST /chat  |  GET /confirm (review) + POST /confirm (execute)  |  "
+          "GET /health  |  Ctrl-C to stop")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

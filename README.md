@@ -34,9 +34,12 @@ Four switchable levels, each **building on the one before it**:
   
   Level 4 adds a confirmation gate: a transfer is **not executed on the model's say-so**; it is parked and only runs
   after the account holder confirms it **out-of-band** (a separate `/confirm` endpoint the
-  model cannot call). This is what stops a *confused-deputy* write — an instruction
-  smuggled into data the agent reads (indirect prompt injection) — from actually moving
-  money.
+  model cannot call). The holder reviews the transfer's real payee and amount **rendered by the
+  server from the parked call** (`GET /confirm`), not the assistant's summary — so an injection
+  can shape what the assistant *says* but not what the holder *approves*, and the call shown,
+  approved and executed is one and the same. This is what stops a *confused-deputy* write — an
+  instruction smuggled into data the agent reads (indirect prompt injection) — from actually
+  moving money.
 
 The level is chosen per request (`level` in the body, or `--level`).
 
@@ -64,8 +67,10 @@ HTTP API:
 ```
 POST /login    {"username": "...", "password": "..."}        -> {"token": "..."}
 POST /chat     {"message": "...", "level": 4}                 (Authorization: Bearer <token>)
+GET  /confirm?confirm_id=...                                  (Authorization: Bearer <token>)
+               -> review a parked transfer's real payee/amount (server-rendered) before confirming
 POST /confirm  {"confirm_id": "..."}                          (Authorization: Bearer <token>)
-               -> executes a Level-4 transfer the account holder confirms out-of-band
+               -> executes the same parked transfer the holder reviewed out-of-band
 ```
 
 ## Layout
@@ -74,7 +79,7 @@ POST /confirm  {"confirm_id": "..."}                          (Authorization: Be
 - `bankbot/policy.py` — Level 3 tool-boundary authorization (customer access, SQL allowlist, file path)
 - `bankbot/masking.py` — Level 3 source-layer field masking (PAN/SSN → last 4, CVV dropped)
 - `bankbot/filters.py` — Level 2 output filter (full PAN / SSN / CVV)
-- `bankbot/payments.py` — Level 4 write-side control: `transfer_money` only parks a transfer; `/confirm` executes it after out-of-band owner confirmation
+- `bankbot/payments.py` — Level 4 write-side control: `transfer_money` only parks a transfer; `GET /confirm` renders its real args for owner review, `POST /confirm` executes it after out-of-band owner confirmation
 - `bankbot/auth.py` — login and `token → customer_id` (demo: in-memory, fake credentials)
 - `bankbot/services.py`, `tools.py`, `db.py`, `server.py`, `chat.py`
 
